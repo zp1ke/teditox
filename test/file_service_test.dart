@@ -134,4 +134,71 @@ void main() {
       expect(File('${file.path}.teditox.tmp').existsSync(), isFalse);
     });
   });
+
+  group('binary guard', () {
+    test('looksLikeBinary spots NUL bytes and replacement-character soup', () {
+      expect(looksLikeBinary('plain text\nwith lines'), isFalse);
+      expect(looksLikeBinary(''), isFalse);
+      // A correctly decoded text file never contains NUL, whatever the charset.
+      expect(looksLikeBinary('MZ\u0000\u0000binary'), isTrue);
+      expect(looksLikeBinary('\uFFFD\uFFFD\uFFFD\uFFFD'), isTrue);
+      // A stray replacement character in otherwise real text is not binary.
+      expect(looksLikeBinary('caf\uFFFD and more words here'), isFalse);
+    });
+
+    test(
+      'a fallback decode ignores replacement characters but still sees NUL',
+      () {
+        // utf8.decode(allowMalformed: true) manufactures U+FFFD for bytes that
+        // were never invalid text, so that heuristic must be switched off.
+        expect(
+          looksLikeBinary('\uFFFD\uFFFD\uFFFD\uFFFD', checkReplacements: false),
+          isFalse,
+        );
+        // NUL survives any decode path, so it stays a valid signal.
+        expect(
+          looksLikeBinary('MZ\u0000\u0000bin', checkReplacements: false),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'openByPath refuses a binary file instead of showing mojibake',
+      () async {
+        final file = File('${tempDir.path}/picture.png');
+        await file.writeAsBytes([
+          0x89,
+          0x50,
+          0x4E,
+          0x47,
+          0x00,
+          0x00,
+          0x1A,
+          0x0A,
+          ...List<int>.filled(64, 0xFF),
+        ]);
+
+        await expectLater(
+          service.openByPath(path: file.path),
+          throwsA(
+            isA<FileOpenException>().having(
+              (e) => e.failure,
+              'failure',
+              FileOpenFailure.binary,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('openByPath still opens ordinary UTF-8 text', () async {
+      final file = File('${tempDir.path}/notes.txt');
+      await file.writeAsString('hello\nworld\n');
+
+      final result = await service.openByPath(path: file.path);
+      expect(result?.content, 'hello\nworld\n');
+      expect(result?.encoding, 'utf-8');
+    });
+  });
 }

@@ -46,6 +46,7 @@ class _EditorTextAreaState extends State<EditorTextArea> {
   final GlobalKey _fieldKey = GlobalKey();
   final SearchHighlightPainter _highlights = SearchHighlightPainter();
   RenderEditable? _editable;
+  bool _highlightSyncScheduled = false;
 
   @override
   void dispose() {
@@ -59,20 +60,20 @@ class _EditorTextAreaState extends State<EditorTextArea> {
   }
 
   void _attachHighlights() {
-    final editable = _findEditable(
-      _fieldKey.currentContext?.findRenderObject(),
-    );
-    if (!identical(editable, _editable)) {
-      final previous = _editable;
-      if (previous != null && previous.attached) {
-        previous.painter = null;
-      }
+    // Walking the render subtree is only needed until the field is found, or
+    // again if it is recreated. Doing it on every frame made each keystroke pay
+    // for a full subtree traversal.
+    final current = _editable;
+    if (current == null || !current.attached) {
+      final editable = _findEditable(
+        _fieldKey.currentContext?.findRenderObject(),
+      );
       _editable = editable;
       if (editable != null && editable.attached) {
         editable.painter = _highlights;
       }
     }
-    if (!mounted || editable == null) return;
+    if (!mounted || _editable == null) return;
     final controller = context.read<EditorController>();
     final scheme = Theme.of(context).colorScheme;
     _highlights.update(
@@ -81,6 +82,16 @@ class _EditorTextAreaState extends State<EditorTextArea> {
       color: scheme.tertiaryContainer.withValues(alpha: 0.85),
       activeColor: scheme.primary.withValues(alpha: 0.45),
     );
+  }
+
+  /// Schedules at most one post-frame highlight sync per frame.
+  void _scheduleHighlightSync() {
+    if (_highlightSyncScheduled) return;
+    _highlightSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _highlightSyncScheduled = false;
+      if (mounted) _attachHighlights();
+    });
   }
 
   RenderEditable? _findEditable(RenderObject? node) {
@@ -108,9 +119,7 @@ class _EditorTextAreaState extends State<EditorTextArea> {
     // TextField's content padding
     const textFieldPadding = EdgeInsets.symmetric(horizontal: 12, vertical: 8);
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _attachHighlights();
-    });
+    _scheduleHighlightSync();
 
     Widget textField = TextField(
       key: _fieldKey,
@@ -147,10 +156,17 @@ class _EditorTextAreaState extends State<EditorTextArea> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        final scaler = MediaQuery.textScalerOf(context);
+        final numberColor = Theme.of(context).colorScheme.onSurfaceVariant;
+        final numberStyle = lineNumberStyle(textStyle, numberColor);
         final lineCount = LineNumberLayout.countLines(textController.text);
-        final digits = lineCount.toString().length;
-        // Enough for the widest digit run plus the gutter's inner padding.
-        final gutterWidth = 8.0 * digits + 16;
+        // Measured, not estimated, and shared with the gutter below so the wrap
+        // width used for line heights matches the width actually taken.
+        final gutterWidth = measureGutterWidth(
+          lineCount: lineCount,
+          style: numberStyle,
+          textScaler: scaler,
+        );
         final textMaxWidth =
             (constraints.maxWidth - gutterWidth) - textFieldPadding.horizontal;
         return Row(
@@ -173,6 +189,8 @@ class _EditorTextAreaState extends State<EditorTextArea> {
                   textController: textController,
                   scrollController: _verticalScrollController,
                   textStyle: textStyle,
+                  numberStyle: numberStyle,
+                  width: gutterWidth,
                   wrap: widget.wrap,
                   contentPadding: textFieldPadding,
                   textMaxWidth: textMaxWidth,

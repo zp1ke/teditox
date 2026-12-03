@@ -136,5 +136,26 @@
   "keyboard_shortcuts": "Shortcuts: Ctrl/Cmd+S save, Shift+S save as, O open, N new, F find, Z undo, Shift+Z or Y redo, Esc close find.",
   "show_side_panel": "Show navigation panel",
   "hide_side_panel": "Hide navigation panel",
-  "shared_document": "Shared document"
+  "shared_document": "Shared document",
+  "save_error": "Error saving file",
+  "save_error_message": "{name} was not saved. The file may be read-only, or access to it may have expired. Your changes are still in the editor.",
+  "@save_error_message": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "save_error_unknown": "This file",
+  "share_failed": "Sharing failed. The text was not sent or copied.",
+  "encoding_failed": "{encoding} could not be used for this file. The file was left unchanged.",
+  "@encoding_failed": {
+    "placeholders": {
+      "encoding": {"type": "String"}
+    }
+  },
+  "file_looks_binary": "{name} does not look like a text file, so it was not opened. Editing it here could corrupt it.",
+  "@file_looks_binary": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  }
 }

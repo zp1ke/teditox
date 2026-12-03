@@ -295,4 +295,28 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get shared_document => 'Shared document';
+
+  @override
+  String get save_error => 'Error saving file';
+
+  @override
+  String save_error_message(String name) {
+    return '$name was not saved. The file may be read-only, or access to it may have expired. Your changes are still in the editor.';
+  }
+
+  @override
+  String get save_error_unknown => 'This file';
+
+  @override
+  String get share_failed => 'Sharing failed. The text was not sent or copied.';
+
+  @override
+  String encoding_failed(String encoding) {
+    return '$encoding could not be used for this file. The file was left unchanged.';
+  }
+
+  @override
+  String file_looks_binary(String name) {
+    return '$name does not look like a text file, so it was not opened. Editing it here could corrupt it.';
+  }
 }

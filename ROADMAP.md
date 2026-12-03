@@ -14,7 +14,8 @@ Guiding constraints (do not trade away): no ads, no tracking, **no user-facing
 permissions**, manual-save model with crash recovery, small and boring.
 
 **Definition of done for every item**: `flutter analyze` clean, tests added/adjusted,
-`dart format` clean, coverage ≥ 20% (`tool/check_coverage.py`), and a manual pass on a
+`dart format` clean, coverage above the CI floor (`tool/check_coverage.py --min 18`),
+and a manual pass on a
 debug build with a 1 MB file (the worst realistic case in the app).
 
 ---
@@ -260,7 +261,9 @@ English for steps 1–8, then repeat the marked steps in Spanish.
 ### 5. Share in and share out
 - [x] From a file manager, "Open with" Teditox (app was closed). The file opens with the right name.
 - [x] Repeat with Teditox already open.
-- [x] Share a text file into Teditox from another app. Same result.
+- [ ] Share a text file into Teditox from another app. Same result. **Retest required:**
+      no `ACTION_SEND` filter existed when this was ticked, so the app could not appear
+      in a share sheet. The filter has since been added; this needs a fresh device pass.
 - [x] In Teditox, Share. The system share sheet opens and a messaging or files app can receive the text. No permission prompt.
 
 ### 6. Find, replace, undo

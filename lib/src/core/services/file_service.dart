@@ -24,6 +24,51 @@ Future<void> replaceFileAtomically(File target, List<int> bytes) async {
   }
 }
 
+/// Whether decoded text looks like it came from a binary file.
+///
+/// A correctly decoded text file contains no NUL characters whatever the
+/// source charset, so even one is a strong signal, and that holds even after a
+/// fallback decode. A high density of U+FFFD means the bytes were not text in
+/// the charset we guessed; pass [checkReplacements] as false when the text came
+/// from a UTF-8 fallback, because that decode manufactures U+FFFD for bytes
+/// that were never invalid text to begin with.
+///
+/// Refusing these matters because the editor would otherwise show mojibake and,
+/// on save, overwrite the original binary with it.
+///
+/// Only the first [sampleSize] characters are inspected.
+bool looksLikeBinary(
+  String text, {
+  bool checkReplacements = true,
+  int sampleSize = 8192,
+}) {
+  final n = text.length < sampleSize ? text.length : sampleSize;
+  if (n == 0) return false;
+  var nuls = 0;
+  var replacements = 0;
+  for (var i = 0; i < n; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit == 0) {
+      nuls++;
+    } else if (unit == 0xFFFD) {
+      replacements++;
+    }
+  }
+  if (nuls > 0) return true;
+  if (!checkReplacements) return false;
+  return replacements * 20 > n; // more than 5% replacement characters
+}
+
+/// Trimmed [value] when it is a usable name, otherwise null.
+///
+/// The picker used to substitute the literal 'unknown', which then persisted
+/// into the recent list and won over the resolver on every later reopen.
+String? _usableDisplayName(String? value) {
+  final trimmed = value?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  return trimmed;
+}
+
 /// File name for a filesystem path, or null.
 ///
 /// Returns the last non-empty segment of the file URI. `content://` URIs are
@@ -38,6 +83,24 @@ String? displayNameForPath(String path) {
   return segments.last;
 }
 
+/// A write that did not reach disk.
+///
+/// Distinct from [FileSystemException] so callers can tell "the platform
+/// refused the write" from "we could not even attempt it".
+class FileSaveException implements Exception {
+  /// Creates a save failure for [path].
+  const FileSaveException(this.path, [this.reason]);
+
+  /// Path or content URI that could not be written.
+  final String path;
+
+  /// Underlying message, when known.
+  final String? reason;
+
+  @override
+  String toString() => 'FileSaveException($path, reason: $reason)';
+}
+
 /// Why opening a file was refused or failed.
 enum FileOpenFailure {
   /// The file is larger than the configured limit.
@@ -48,6 +111,9 @@ enum FileOpenFailure {
 
   /// The bytes could not be read.
   unreadable,
+
+  /// The content is not text, so opening it would risk corrupting it on save.
+  binary,
 }
 
 /// A classified failure while opening a file.
@@ -113,6 +179,7 @@ class FileSaveResult {
   FileSaveResult({
     required this.path,
     required this.isContentUri,
+    required this.bytesWritten,
     this.contentUri,
     this.displayName,
   });
@@ -128,6 +195,12 @@ class FileSaveResult {
 
   /// The display name of the saved file.
   final String? displayName;
+
+  /// Bytes actually written, after encoding and line-ending conversion.
+  ///
+  /// A character count is wrong for UTF-16 and CRLF, which is what the recent
+  /// files list displays.
+  final int bytesWritten;
 }
 
 /// Service for handling file operations.
@@ -177,13 +250,26 @@ class FileService {
     }
 
     if (maxBytes != null && uriBytes.length > maxBytes) {
-      throw const FileSystemException('File exceeds size threshold');
+      // Must be a FileOpenException: openFile() only turns that type into the
+      // explanatory dialog. A bare FileSystemException fell through to a
+      // generic catch and the picker silently did nothing.
+      throw FileOpenException(
+        FileOpenFailure.tooLarge,
+        path: uri,
+        limitBytes: maxBytes,
+      );
     }
 
-    final content = await encodingService.decode(
+    final decoded = await encodingService.decode(
       uriBytes,
       forcedEncoding: forcedEncoding,
     );
+    final content = decoded.text;
+    final usedEncoding = decoded.encoding;
+    if (looksLikeBinary(content, checkReplacements: !decoded.fellBack)) {
+      logger.w('Refusing to open non-text content: $uri');
+      throw FileOpenException(FileOpenFailure.binary, path: uri);
+    }
     final le = detectLineEndings(content);
 
     logger.d(
@@ -193,12 +279,12 @@ class FileService {
     return FileOpenResult(
       content: content,
       path: uri,
-      encoding: forcedEncoding ?? encodingService.detectEncoding(uriBytes),
+      encoding: usedEncoding,
       lineEndingStyle: le,
       bytes: uriBytes,
       isContentUri: true,
       contentUri: uri,
-      displayName: displayName,
+      displayName: _usableDisplayName(displayName),
     );
   }
 
@@ -260,21 +346,25 @@ class FileService {
         );
       }
 
-      final content = await encodingService.decode(
+      final decoded = await encodingService.decode(
         bytes,
         forcedEncoding: forcedEncoding,
       );
-      final le = detectLineEndings(content);
+      if (looksLikeBinary(decoded.text, checkReplacements: !decoded.fellBack)) {
+        logger.w('Refusing to open non-text content: $path');
+        throw FileOpenException(FileOpenFailure.binary, path: path);
+      }
+      final le = detectLineEndings(decoded.text);
 
       return FileOpenResult(
-        content: content,
+        content: decoded.text,
         path: path,
-        encoding: forcedEncoding ?? encodingService.detectEncoding(bytes),
+        encoding: decoded.encoding,
         lineEndingStyle: le,
         bytes: bytes,
         isContentUri: isContentUri,
         contentUri: contentUri,
-        displayName: displayName,
+        displayName: _usableDisplayName(displayName),
       );
     } catch (e) {
       logger.e('Failed to open file at path $path: $e');
@@ -326,13 +416,16 @@ class FileService {
       isContentUri: true,
       contentUri: uri,
       displayName: displayName,
+      bytesWritten: bytes.length,
     );
   }
 
   /// Saves the content to the path with the given encoding and line ending.
   ///
-  /// For content URIs, uses the ContentUriService to write directly.
-  Future<String> saveToPath({
+  /// For content URIs, uses the ContentUriService to write directly. Returns
+  /// the number of bytes written. Throws when nothing reached disk, so a
+  /// caller never mistakes a failed write for a successful one.
+  Future<int> saveToPath({
     required String path,
     required String content,
     required String encoding,
@@ -351,7 +444,7 @@ class FileService {
         Uint8List.fromList(bytes),
       );
       if (!success) {
-        throw FileSystemException('Failed to write to content URI', path);
+        throw FileSaveException(path);
       }
       logger.d('Wrote ${bytes.length} bytes to content URI: $path');
     } else {
@@ -360,7 +453,7 @@ class FileService {
       await replaceFileAtomically(File(path), bytes);
     }
 
-    return path;
+    return bytes.length;
   }
 
   Future<List<int>> _bytes({
@@ -373,6 +466,12 @@ class FileService {
     return encodingService.encode(normalized, encoding);
   }
 
-  /// Gets the directory for caching files.
+  /// Gets the directory for disposable cache files (share payloads).
   Future<Directory> getCacheDir() => getTemporaryDirectory();
+
+  /// Gets the directory for data the app must not lose.
+  ///
+  /// Android can purge the cache at any time, so anything the user cares about
+  /// belongs here instead.
+  Future<Directory> getDataDir() => getApplicationSupportDirectory();
 }

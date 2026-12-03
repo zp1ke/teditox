@@ -5,8 +5,9 @@
 java = "21"
 
 [tasks.test]
-description = "Analyze and run tests"
+description = "Format check, analyze and run tests"
 run = '''
+dart format --output=none --set-exit-if-changed lib test integration_test
 flutter analyze
 flutter test
 '''

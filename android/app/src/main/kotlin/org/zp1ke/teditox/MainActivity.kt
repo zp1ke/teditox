@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -14,6 +15,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private companion object {
+        const val TAG = "MainActivity"
+    }
+
     private val CHANNEL = "org.zp1ke.teditox/content_uri"
     private val PICK_FILE_REQUEST = 1001
     private val CREATE_FILE_REQUEST = 1002
@@ -90,9 +95,18 @@ class MainActivity : FlutterActivity() {
                     }
                     try {
                         val uri = Uri.parse(uriString)
-                        contentResolver.openOutputStream(uri)?.use { output ->
-                            output.write(bytes)
-                            output.flush()
+                        // A null stream means the URI is not writable (e.g. the read grant
+                        // from ACTION_VIEW has lapsed). Reporting success here would mark
+                        // the buffer clean and delete the recovery snapshot without a
+                        // single byte reaching disk.
+                        val output = contentResolver.openOutputStream(uri)
+                        if (output == null) {
+                            result.error("NOT_WRITABLE", "No output stream for $uri", null)
+                            return@setMethodCallHandler
+                        }
+                        output.use { stream ->
+                            stream.write(bytes)
+                            stream.flush()
                         }
                         result.success(true)
                     } catch (e: Exception) {
@@ -220,8 +234,8 @@ class MainActivity : FlutterActivity() {
     override fun getInitialRoute(): String = "/"
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Stash the file before clearing it. GoRouter otherwise treats the
-        // content:// URI as the route, and the share plugin then never sees it.
+        // Stash the file before clearing it: GoRouter would otherwise treat the
+        // content:// URI as the app's route, and in-app navigation then no-ops.
         captureIncoming(intent)
         scrubFileIntent(intent)
         super.onCreate(savedInstanceState)
@@ -240,11 +254,25 @@ class MainActivity : FlutterActivity() {
         val payload = hashMapOf("uri" to uri.toString())
         usableDisplayName(uri)?.let { payload["displayName"] = it }
         intent?.type?.let { payload["mimeType"] = it }
-        if (contentChannel == null) {
-            pendingIncoming = payload
-            return
-        }
-        contentChannel?.invokeMethod("onIncomingFile", payload)
+
+        // Always stage first. Dart may not have registered its handler yet, and
+        // an invoke into an unhandled channel is dropped silently; keeping the
+        // payload means takeIncomingFile can still drain it.
+        pendingIncoming = payload
+        val channel = contentChannel ?: return
+        channel.invokeMethod("onIncomingFile", payload, object : MethodChannel.Result {
+            override fun success(result: Any?) {
+                pendingIncoming = null
+            }
+
+            override fun error(code: String, message: String?, details: Any?) {
+                Log.w(TAG, "onIncomingFile failed: $code $message")
+            }
+
+            override fun notImplemented() {
+                Log.w(TAG, "onIncomingFile has no Dart handler yet")
+            }
+        })
     }
 
     private fun incomingUri(intent: Intent?): Uri? {

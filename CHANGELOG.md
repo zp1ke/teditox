@@ -23,7 +23,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet. Next Play upload must be newer than `0.2.2+10`.
+Fixes from the whole-project code review (`docs/code-review-project-wide.md`).
+Next Play upload must be newer than `0.2.2+10`.
+
+### Fixed
+- A save that could not reach disk no longer reports success. `openOutputStream`
+  returning null (a lapsed SAF grant) used to be treated as a successful write, which
+  marked the buffer clean and deleted the recovery snapshot without saving anything.
+- Failed saves and save-as now show an explanatory dialog instead of failing silently.
+  The back gesture no longer dead-ends when a save fails.
+- Undo issued within the 500 ms coalescing window no longer corrupts the text. It
+  previously inverted a stale delta against newer content ("abcde" undid to "abce") and
+  swallowed the pending keystroke.
+- Saving no longer wipes the undo history. The configured undo depth now survives a save,
+  and undoing back to the on-disk content clears the dirty marker.
+- Opening a file from another app that is missing, unreadable, or over the size limit
+  shows the error dialog instead of throwing. Dialogs raised from the intent path used a
+  context above `MaterialApp`, where localizations do not resolve.
+- Picking an oversized file from the system picker now explains the limit and links to
+  Settings, matching the recent-files path, instead of doing nothing.
+- A transient read failure no longer deletes the file from Recent; only a confirmed
+  missing document does.
+- A crash-recovered content URI keeps its file name instead of showing "New file".
+- Line numbers now repaint when the editor font size or the system display size changes,
+  and the gutter width is measured rather than estimated, so wrapped text stays aligned.
+- Recent files, save, and startup restore survive a single corrupt stored entry.
+- The share sheet reports failure distinctly from "copied to clipboard".
+- Unknown routes redirect to the editor instead of building a second editor instance.
+- A file that is not text is refused at open time rather than shown as mojibake, so it
+  cannot be overwritten by a later save. Detection uses NUL bytes plus
+  replacement-character density, and the latter is ignored when the charset converter was
+  unavailable and UTF-8 was substituted.
+
+### Changed
+- Find is bounded: at most 5,000 matches are collected (the counter shows `N+` when
+  truncated), matches are rescanned only when the text or query actually changes, and
+  only matches inside the viewport are painted. Previously an open find bar rescanned
+  the whole document on every cursor move and repainted every match on every frame.
+- Recovery snapshots moved from the cache directory to app support storage, so Android
+  cache eviction or "Clear cache" can no longer discard unsaved work.
+- Opening a file decodes the buffer once instead of up to three times.
+- A charset the user explicitly chose now raises an error rather than silently falling
+  back to UTF-8 under the requested label. Auto-detection still degrades gracefully.
+- The narrow phone app bar keeps Open, Save, and the actions menu; find, share, undo, and
+  redo fold into the menu below 480 dp instead of overflowing a 360 dp screen.
+- Shared text is staged under a `teditox_share_` prefix and stale copies are pruned.
+- Dropped `receive_sharing_intent` (its intent was cleared before it could read it, and
+  it threw on every cold start), plus unused `collection` and `cupertino_ui`. Incoming
+  intents are handled natively, so `compileSdk` no longer needs the API 37 override.
+- The `content_uri` method channel is a single shared instance
+  (`core/services/platform_channel.dart`) instead of being constructed independently by
+  three services; native→Dart dispatch is keyed by name, so only one can own the handler.
+
+### Added
+- `ACTION_SEND` intent filters, so Teditox now appears in other apps' share sheets.
+  Share-in was previously unreachable: only `ACTION_VIEW` was declared.
 
 ---
 

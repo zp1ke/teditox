@@ -33,7 +33,15 @@ jobs:
 
       - name: Decode Android Keystore
         run: |
+          if [ -z "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "::error::KEYSTORE_BASE64 is not set; cannot build a signed release."
+            exit 1
+          fi
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/keystore.jks
+          if [ ! -s android/app/keystore.jks ]; then
+            echo "::error::The decoded keystore is empty."
+            exit 1
+          fi
 
       - name: Create Android Key properties
         run: |
@@ -89,11 +97,14 @@ jobs:
             echo "TAG_EXISTS=false" >> $GITHUB_ENV
           fi
 
-      - name: Modify Version Tag if exists
+      # A reused tag means pubspec.yaml was never bumped, so the AAB carries a
+      # versionCode Play has already seen and would reject. Renaming the tag
+      # used to hide that behind a green build.
+      - name: Fail on duplicate version
         if: env.TAG_EXISTS == 'true'
         run: |
-          new_version="${{ env.VERSION }}-build-${{ github.run_number }}"
-          echo "VERSION=$new_version" >> $GITHUB_ENV
+          echo "::error::Tag v${{ env.VERSION }} already exists. Bump the version in pubspec.yaml (x.y.z+build) before releasing."
+          exit 1
 
       - name: Create Release
         uses: ncipollo/release-action@v1

@@ -59,7 +59,9 @@ void main() {
       const text = 'Teditox — áéíóú 日本語 ✓';
       final bytes = await service.encode(text, 'utf-8');
       final decoded = await service.decode(bytes, forcedEncoding: 'utf-8');
-      expect(decoded, text);
+      expect(decoded.text, text);
+      expect(decoded.encoding, 'utf-8');
+      expect(decoded.fellBack, isFalse);
     });
 
     test('decode auto-detects and drops UTF-8 BOM bytes', () async {
@@ -71,7 +73,8 @@ void main() {
       ]);
       final decoded = await service.decode(bytes);
       // dart:convert's UTF-8 decoder strips a leading BOM.
-      expect(decoded, 'hello');
+      expect(decoded.text, 'hello');
+      expect(decoded.encoding, 'utf-8');
     });
 
     test('decode tolerates malformed UTF-8 instead of throwing', () async {
@@ -80,28 +83,47 @@ void main() {
         0x28,
         0xA0,
       ], forcedEncoding: 'utf-8');
-      expect(decoded, isA<String>());
+      expect(decoded.text, isA<String>());
+    });
+
+    test('auto-detected decode reports the charset it actually used', () async {
+      final decoded = await service.decode(utf8.encode('plain'));
+      expect(decoded.encoding, 'utf-8');
+      expect(decoded.fellBack, isFalse);
     });
   });
 
   // The non-UTF-8 charsets delegate to platform converters
-  // (charset_converter). In unit tests the channel is missing, which must
-  // exercise the graceful UTF-8 fallback below. Real conversion round-trips
-  // are covered by on-device integration testing (see integration_test/).
+  // (charset_converter). In unit tests the channel is missing. An explicitly
+  // requested charset must fail loudly rather than silently handing back UTF-8
+  // under a false label; auto-detection still degrades. Real conversion
+  // round-trips are covered by on-device testing (see integration_test/).
   group('platform fallback (missing channel in unit test env)', () {
-    test('decode of non-UTF-8 encoding falls back without throwing', () async {
+    test('decode of a forced non-UTF-8 charset raises instead of guessing', () {
       final bytes = utf8.encode('café');
-      final decoded = await service.decode(
-        bytes,
-        forcedEncoding: 'windows-1252',
+      expect(
+        () => service.decode(bytes, forcedEncoding: 'windows-1252'),
+        throwsA(isA<EncodingException>()),
       );
-      expect(decoded, isA<String>());
     });
 
-    test('encode of non-UTF-8 encoding falls back to UTF-8 bytes', () async {
-      final bytes = await service.encode('café', 'iso-8859-1');
-      expect(utf8.decode(bytes), 'café');
+    test('encode of a non-UTF-8 charset raises instead of mislabelling', () {
+      expect(
+        () => service.encode('café', 'iso-8859-1'),
+        throwsA(isA<EncodingException>()),
+      );
     });
+
+    test(
+      'auto-detected non-UTF-8 decode falls back to UTF-8 and says so',
+      () async {
+        // 0xE9 alone is invalid UTF-8 and not CP1252 punctuation, so detection
+        // picks ISO-8859-1; the missing channel then forces the UTF-8 fallback.
+        final decoded = await service.decode([0x63, 0x61, 0x66, 0xE9]);
+        expect(decoded.encoding, 'utf-8');
+        expect(decoded.fellBack, isTrue);
+      },
+    );
   });
 
   test('supported list matches README-documented order', () {

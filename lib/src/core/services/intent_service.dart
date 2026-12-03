@@ -4,9 +4,9 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:logger/logger.dart';
-import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:teditox/src/core/services/file_service.dart'
     show fileAllowedExtensions;
+import 'package:teditox/src/core/services/platform_channel.dart';
 
 /// A file handed to the app from another Android app.
 class IncomingFile {
@@ -20,34 +20,53 @@ class IncomingFile {
   final String? displayName;
 }
 
+/// Structured text formats that are safe to open as plain text.
+const _structuredTextMimes = <String>{
+  'application/json',
+  'application/xml',
+  'application/javascript',
+  'application/x-sh',
+  'application/x-yaml',
+  'application/toml',
+};
+
 /// Whether [path] from an external open should be loaded into the editor.
+///
+/// Accepting requires a positive text signal: a `text/*` or known structured
+/// MIME type, or a recognized extension. `application/octet-stream` is the
+/// generic *binary* type and is deliberately not on that list — opening a ZIP
+/// or PDF as text shows mojibake, and saving would overwrite the original.
+/// A `content://` URI whose type could not be resolved at all is still
+/// accepted, because that is what file managers hand over for "Open with".
 bool shouldOpenIncoming(String path, String? mimeType) {
   final mime = mimeType?.toLowerCase();
-  if (mime != null &&
-      (mime.startsWith('image/') ||
-          mime.startsWith('video/') ||
-          mime.startsWith('audio/'))) {
-    return false;
-  }
-  if (mime != null &&
-      (mime.startsWith('text/') ||
-          mime == 'application/json' ||
-          mime == 'application/xml' ||
-          mime == 'application/javascript' ||
-          mime == 'application/x-sh' ||
-          mime == 'application/octet-stream')) {
-    return true;
+  if (mime != null) {
+    if (mime.startsWith('image/') ||
+        mime.startsWith('video/') ||
+        mime.startsWith('audio/')) {
+      return false;
+    }
+    if (mime.startsWith('text/')) return true;
+    if (_structuredTextMimes.contains(mime)) return true;
   }
   final extension = path.toLowerCase().split('.').last;
-  if (fileAllowedExtensions.contains(extension)) return true;
-  return path.startsWith('content://') && mime == null;
+  if (extension.isNotEmpty && fileAllowedExtensions.contains(extension)) {
+    return true;
+  }
+  return path.startsWith('content://') &&
+      (mime == null || mime == 'application/octet-stream');
 }
 
 /// Service for handling incoming file intents from Android.
 ///
-/// The underlying plugin is Android-only. On other platforms (Linux desktop,
-/// tests, web) [initialize] is a no-op instead of throwing
-/// `MissingPluginException`.
+/// Intents are captured natively in `MainActivity` and delivered over the
+/// `content_uri` method channel: cold start via `takeIncomingFile`, warm start
+/// via `onIncomingFile`. The activity clears the intent's data before Flutter
+/// sees it so GoRouter does not treat a `content://` URI as a route, which is
+/// also why a share-intent plugin cannot be used here.
+///
+/// Android-only. On other platforms (Linux desktop, tests, web) [initialize]
+/// is a no-op instead of throwing `MissingPluginException`.
 class IntentService {
   /// Creates an intent service with the required logger.
   IntentService({required this.logger});
@@ -55,10 +74,10 @@ class IntentService {
   /// Logger instance for debugging.
   final Logger logger;
 
-  static const _channel = MethodChannel('org.zp1ke.teditox/content_uri');
+  static const MethodChannel _channel = platformChannel;
 
-  StreamSubscription<List<SharedMediaFile>>? _intentDataStreamSubscription;
   Future<void> _ready = Future<void>.value();
+  bool _initialized = false;
 
   /// Completes after the cold-start file intent has been delivered, if any.
   ///
@@ -71,7 +90,7 @@ class IntentService {
 
   /// Initializes the intent service and sets up listeners for incoming files.
   ///
-  /// No-op on platforms where `receive_sharing_intent` has no implementation.
+  /// No-op on platforms without an Android intent channel.
   void initialize({required void Function(IncomingFile file) onFileReceived}) {
     if (!isSupported) {
       logger.d('Intent handling is unsupported on this platform; skipping.');
@@ -83,36 +102,11 @@ class IntentService {
         _emitMap(call.arguments, onFileReceived);
       }
     });
+    _initialized = true;
     _ready = _consumeInitial(onFileReceived);
-
-    // Listen for files shared while the app is already running
-    _intentDataStreamSubscription = ReceiveSharingIntent.instance
-        .getMediaStream()
-        .listen(
-          (value) {
-            logger.i('Received files while app running: ${value.length}');
-            _handleSharedFiles(value, onFileReceived);
-          },
-          onError: (dynamic err) {
-            logger.e('Error receiving shared files: $err');
-          },
-        );
-
-    // Get files shared when the app was launched from a closed state
-    unawaited(
-      ReceiveSharingIntent.instance
-          .getInitialMedia()
-          .then((value) {
-            logger.i('Received files on app launch: ${value.length}');
-            _handleSharedFiles(value, onFileReceived);
-          })
-          .catchError((dynamic err) {
-            logger.e('Error getting initial shared files: $err');
-          }),
-    );
   }
 
-  /// Handles the received shared files and filters for text files.
+  /// Drains the intent captured by `MainActivity.onCreate`.
   Future<void> _consumeInitial(
     void Function(IncomingFile file) onFileReceived,
   ) async {
@@ -121,6 +115,8 @@ class IntentService {
       _emitMap(raw, onFileReceived);
     } on PlatformException catch (e) {
       logger.e('Failed to read the launch file intent: ${e.message}');
+    } on MissingPluginException catch (e) {
+      logger.w('No native intent channel available: $e');
     }
   }
 
@@ -138,26 +134,11 @@ class IntentService {
     onFileReceived(IncomingFile(path, displayName: name));
   }
 
-  void _handleSharedFiles(
-    List<SharedMediaFile> files,
-    void Function(IncomingFile file) onFileReceived,
-  ) {
-    for (final file in files) {
-      final path = file.path;
-      logger.d('Shared file path: $path');
-
-      if (shouldOpenIncoming(path, file.mimeType)) {
-        logger.i('Opening text file: $path (type: ${file.mimeType})');
-        onFileReceived(IncomingFile(path));
-        break;
-      } else {
-        logger.w('Skipping non-text file: $path (type: ${file.mimeType})');
-      }
-    }
-  }
-
-  /// Disposes the intent service and cancels subscriptions.
+  /// Disposes the intent service and releases the channel handler.
   void dispose() {
-    unawaited(_intentDataStreamSubscription?.cancel());
+    if (_initialized) {
+      _channel.setMethodCallHandler(null);
+      _initialized = false;
+    }
   }
 }

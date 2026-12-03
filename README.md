@@ -163,7 +163,6 @@ Localization files are in `lib/src/core/localization/arb/` and can be extended b
 - **path_provider**: Platform-specific paths
 - **shared_preferences**: Persistent storage
 - **package_info_plus**: App metadata
-- **receive_sharing_intent**: Android intent handling for file sharing
 - **logger**: Structured logging
 
 #### UI & Theming

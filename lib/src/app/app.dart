@@ -93,11 +93,12 @@ class _AppContentState extends State<_AppContent> {
     });
   }
 
-  /// Gets a valid context for navigation operations.
-  BuildContext? get _navigatorContext {
-    if (mounted) return context;
-    return _router.routerDelegate.navigatorKey.currentContext;
-  }
+  /// Gets a context below `MaterialApp`, so dialogs can resolve localizations.
+  ///
+  /// This State builds `MaterialApp.router`, so its own context is an ancestor
+  /// of `Localizations` and `Navigator`; using it for a dialog throws a null
+  /// check inside `AppLocalizations.of`.
+  BuildContext? get _navigatorContext => rootNavigatorKey.currentContext;
 
   /// Opens the file once the router and context are ready.
   void _openFileWhenReady(IncomingFile file) {

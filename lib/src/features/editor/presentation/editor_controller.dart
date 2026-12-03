@@ -3,26 +3,20 @@ import 'dart:async';
 import 'package:logger/logger.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:teditox/src/core/localization/app_localizations.dart';
+import 'package:teditox/src/core/services/encoding_service.dart'
+    show EncodingException;
 import 'package:teditox/src/core/services/file_service.dart';
 import 'package:teditox/src/core/services/recent_files_service.dart';
 import 'package:teditox/src/core/services/recovery_service.dart';
 import 'package:teditox/src/core/utils/line_endings.dart';
 import 'package:teditox/src/core/widgets/file_open_error_dialog.dart';
+import 'package:teditox/src/core/widgets/save_error_dialog.dart';
 import 'package:teditox/src/core/widgets/unsaved_changes_dialog.dart';
 import 'package:teditox/src/features/editor/presentation/text_delta.dart';
 import 'package:teditox/src/features/editor/presentation/text_search.dart';
 import 'package:teditox/src/features/settings/presentation/settings_controller.dart';
 
 final _whitespace = RegExp(r'\s+');
-
-bool _sameMatches(List<TextMatch> a, List<TextMatch> b) {
-  if (identical(a, b)) return true;
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i].start != b[i].start || a[i].end != b[i].end) return false;
-  }
-  return true;
-}
 
 /// Non-blank trimmed name, or null.
 String? _usableName(String? value) {
@@ -97,6 +91,19 @@ class EditorController extends ChangeNotifier {
   bool _countsStale = true;
   int? _lastSnapshotFingerprint;
 
+  /// Fingerprint of the buffer as it exists on disk, or null when there is no
+  /// known on-disk state (a recovered unsaved snapshot).
+  ///
+  /// Undoing back to the saved text clears the dirty marker instead of leaving
+  /// a stale "Modified" behind.
+  int? _savedFingerprint = 0;
+
+  /// Whether [fingerprint] differs from what is on disk.
+  bool _isDirtyAgainst(int? fingerprint) {
+    final saved = _savedFingerprint;
+    return saved == null || fingerprint != saved;
+  }
+
   /// The underlying text editing controller.
   ///
   /// Provides access to the text content and cursor position.
@@ -137,7 +144,7 @@ class EditorController extends ChangeNotifier {
   /// Updates the painted find matches. No-ops when nothing changed.
   void setSearchHighlight(List<TextMatch> matches, int activeIndex) {
     if (activeIndex == searchActiveIndex &&
-        _sameMatches(searchMatches, matches)) {
+        sameMatches(searchMatches, matches)) {
       return;
     }
     searchMatches = matches;
@@ -164,7 +171,7 @@ class EditorController extends ChangeNotifier {
     if (fingerprint == _seenFingerprint) return;
     _seenFingerprint = fingerprint;
     _countsStale = true;
-    _setDirty(true);
+    _setDirty(_isDirtyAgainst(fingerprint));
     _scheduleCoalescedPush();
     if (settings.showWordCount) _scheduleCounts();
     notifyListeners();
@@ -264,6 +271,10 @@ class EditorController extends ChangeNotifier {
   /// Undoes the last operation, restoring the previous text state.
   /// Only performs undo if [canUndo] is true.
   void undo() {
+    // Typing within the coalescing window has not been pushed yet. Inverting
+    // the last committed delta against newer text would corrupt the buffer, so
+    // flush first and undo the edit the user actually made last.
+    commitEdit();
     if (!canUndo) return;
     final last = _undoStack.removeLast();
     _redoStack.add(last);
@@ -278,6 +289,7 @@ class EditorController extends ChangeNotifier {
   /// Redoes the last undone operation, restoring the previously undone state.
   /// Only performs redo if [canRedo] is true.
   void redo() {
+    commitEdit();
     if (!canRedo) return;
     final entry = _redoStack.removeLast();
     final delta = entry.delta;
@@ -296,7 +308,7 @@ class EditorController extends ChangeNotifier {
     _undoTip = text;
     _controller.value = TextEditingValue(text: text, selection: clamped);
     _countsStale = true;
-    _setDirty(true);
+    _setDirty(_isDirtyAgainst(_fingerprint(text)));
     if (settings.showWordCount) _scheduleCounts();
     notifyListeners();
   }
@@ -311,16 +323,21 @@ class EditorController extends ChangeNotifier {
     lineEnding = .lf;
     _controller.clear();
     _markSeen('');
+    _savedFingerprint = _fingerprint('');
     _setDirty(false);
     _pushInitial(UndoEntry('', const TextSelection.collapsed(offset: 0)));
     await recoveryService.clear(fileService);
     notifyListeners();
   }
 
-  Future<bool> _confirmDiscardIfNeeded(BuildContext context) async {
-    if (!dirty) return true; // No unsaved changes, proceed
+  /// Asks what to do with unsaved changes, if there are any.
+  ///
+  /// Returns true when it is safe to proceed (nothing dirty, the user chose
+  /// discard, or a save succeeded). Shared by every destructive action and by
+  /// the system back gesture, so the two cannot drift apart.
+  Future<bool> confirmDiscard(BuildContext context) async {
+    if (!dirty) return true;
 
-    // Show confirmation dialog for unsaved changes
     final action = await UnsavedChangesDialog.show(context);
     if (!context.mounted) return false;
 
@@ -335,6 +352,9 @@ class EditorController extends ChangeNotifier {
     }
   }
 
+  Future<bool> _confirmDiscardIfNeeded(BuildContext context) =>
+      confirmDiscard(context);
+
   /// Opens a file using the file picker dialog.
   /// Shows a confirmation dialog if there are unsaved changes.
   /// Returns true if a file was successfully opened, false if cancelled or
@@ -347,35 +367,7 @@ class EditorController extends ChangeNotifier {
     try {
       final res = await fileService.pickAndOpen(maxBytes: settings.maxFileSize);
       if (res == null) return false;
-      currentPath = res.path;
-      _displayName = res.displayName;
-      // Track content URI status
-      currentEncoding = res.encoding;
-      lineEnding = res.lineEndingStyle;
-      _markSeen(res.content);
-      _controller.text = res.content;
-      _controller.selection = TextSelection.collapsed(
-        offset: _controller.text.length,
-      );
-      _setDirty(false);
-      _pushInitial(UndoEntry(_controller.text, _controller.selection));
-      _countsStale = true;
-      if (settings.showWordCount) _scheduleCounts();
-
-      // Add to recent files with display name
-      await recentFiles.addOrUpdate(
-        RecentFileEntry(
-          path: res.path,
-          lastOpened: DateTime.now(),
-          fileSize: res.bytes.length,
-          encoding: currentEncoding,
-          lineEnding: lineEnding.name,
-          displayName: _displayName,
-        ),
-      );
-
-      await recoveryService.clear(fileService);
-      notifyListeners();
+      await _acceptOpened(res);
       return true;
     } on FileOpenException catch (e) {
       if (context.mounted) await _reportOpenFailure(context, e);
@@ -416,41 +408,13 @@ class EditorController extends ChangeNotifier {
         maxBytes: settings.maxFileSize,
       );
       if (res == null) return false;
-
-      currentPath = res.path;
-      _displayName =
-          _usableName(displayNameHint) ?? _usableName(res.displayName);
-      // Track content URI status
-      currentEncoding = res.encoding;
-      lineEnding = res.lineEndingStyle;
-      _markSeen(res.content);
-      _controller.text = res.content;
-      _controller.selection = TextSelection.collapsed(
-        offset: _controller.text.length,
-      );
-      _setDirty(false);
-      _pushInitial(UndoEntry(_controller.text, _controller.selection));
-      _countsStale = true;
-      if (settings.showWordCount) _scheduleCounts();
-
-      // Add to recent files with display name
-      await recentFiles.addOrUpdate(
-        RecentFileEntry(
-          path: res.path,
-          lastOpened: DateTime.now(),
-          fileSize: res.bytes.length,
-          encoding: currentEncoding,
-          lineEnding: lineEnding.name,
-          displayName: _displayName,
-        ),
-      );
-
-      await recoveryService.clear(fileService);
-      notifyListeners();
+      await _acceptOpened(res, displayNameHint: displayNameHint);
       return true;
     } on FileOpenException catch (e) {
-      if (e.failure == FileOpenFailure.notFound ||
-          e.failure == FileOpenFailure.unreadable) {
+      // Only a confirmed-missing document justifies dropping the entry. An
+      // unreadable one may be a lapsed grant or a busy provider, and deleting
+      // it turns a transient failure into permanent loss of the recent row.
+      if (e.failure == FileOpenFailure.notFound) {
         await recentFiles.remove(path);
       }
       if (context.mounted) await _reportOpenFailure(context, e);
@@ -464,10 +428,12 @@ class EditorController extends ChangeNotifier {
   /// Reloads [currentPath] with [encoding].
   ///
   /// No-op when no file is open. Keeps the manual-save model: the reopened
-  /// buffer is clean.
+  /// buffer is clean. A charset the platform cannot honour is reported rather
+  /// than silently replaced with UTF-8 mojibake.
   Future<bool> reopenWithEncoding(BuildContext context, String encoding) async {
     final path = currentPath;
     if (path == null) return false;
+    final loc = AppLocalizations.of(context);
     try {
       final res = await fileService.openByPath(
         path: path,
@@ -477,6 +443,14 @@ class EditorController extends ChangeNotifier {
       if (res == null) return false;
       await _acceptOpened(res, displayNameHint: _displayName);
       return true;
+    } on EncodingException catch (e) {
+      logger.w('Reopen with encoding failed: $e');
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(loc.encoding_failed(encoding))));
+      }
+      return false;
     } on FileOpenException catch (e) {
       if (context.mounted) await _reportOpenFailure(context, e);
       return false;
@@ -508,20 +482,19 @@ class EditorController extends ChangeNotifier {
     }
 
     try {
-      await fileService.saveToPath(
+      final bytesWritten = await fileService.saveToPath(
         path: currentPath!,
         content: _controller.text,
         encoding: currentEncoding,
         lineEndingStyle: lineEnding,
       );
 
+      // Flush any pending coalesced edit so undo reaches the saved state, but
+      // keep the history. Rebasing here used to wipe every undo level, so the
+      // configured undo depth was silently reset by the most common action.
+      commitEdit();
       _setDirty(false);
-      _pushInitial(
-        UndoEntry(_controller.text, _controller.selection),
-      ); // reset baseline
-
-      // For content URIs, we can't get file size easily, estimate it
-      final fileSize = _controller.text.length;
+      _savedFingerprint = _fingerprint(_controller.text);
 
       // Only add to recent files if we have a display name
       if (_displayName != null) {
@@ -529,7 +502,7 @@ class EditorController extends ChangeNotifier {
           RecentFileEntry(
             path: currentPath!,
             lastOpened: DateTime.now(),
-            fileSize: fileSize,
+            fileSize: bytesWritten,
             encoding: currentEncoding,
             lineEnding: lineEnding.name,
             displayName: _displayName,
@@ -540,8 +513,21 @@ class EditorController extends ChangeNotifier {
       await recoveryService.clear(fileService);
       notifyListeners();
       return true;
+    } on EncodingException catch (e) {
+      logger.e('Save failed, charset unavailable: $e');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context).encoding_failed(e.encoding),
+            ),
+          ),
+        );
+      }
+      return false;
     } on Exception catch (e) {
-      logger.e('Save failed: $e');
+      logger.e('Save failed: $e', error: e);
+      if (context.mounted) await _reportSaveFailure(context);
       return false;
     }
   }
@@ -563,19 +549,16 @@ class EditorController extends ChangeNotifier {
       // The file has been saved
       // Update our state to reflect the save
       currentPath = result.path;
-      _displayName = result.displayName;
+      _displayName = _usableName(result.displayName);
+      commitEdit();
       _setDirty(false);
-      _pushInitial(UndoEntry(_controller.text, _controller.selection));
-
-      // Add to recent files with display name
-      // Estimate file size from content length
-      final fileSize = _controller.text.length;
+      _savedFingerprint = _fingerprint(_controller.text);
 
       await recentFiles.addOrUpdate(
         RecentFileEntry(
           path: result.path,
           lastOpened: DateTime.now(),
-          fileSize: fileSize,
+          fileSize: result.bytesWritten,
           encoding: currentEncoding,
           lineEnding: lineEnding.name,
           displayName: _displayName,
@@ -586,9 +569,20 @@ class EditorController extends ChangeNotifier {
       notifyListeners();
       return true;
     } on Exception catch (e) {
-      logger.e('SaveAs failed: $e');
+      logger.e('SaveAs failed: $e', error: e);
+      if (context.mounted) await _reportSaveFailure(context);
       return false;
     }
+  }
+
+  /// Surfaces a failed write instead of swallowing it.
+  ///
+  /// Every caller of [save] and [saveAs] discards the return value, so without
+  /// this the user sees nothing: the buffer stays dirty, the back gesture
+  /// dead-ends, and a revoked SAF grant looks identical to a successful save.
+  Future<void> _reportSaveFailure(BuildContext context) async {
+    if (!context.mounted) return;
+    await showSaveError(context, fileName: _displayName, path: currentPath);
   }
 
   /// The number of words in the current text.
@@ -674,16 +668,23 @@ class EditorController extends ChangeNotifier {
     if (_externalOpen) return false;
     final snap = await recoveryService.loadSnapshot(fileService);
     if (snap == null || _externalOpen) return false;
-    // Simple heuristic: if snapshot is newer than nothing.
+    // The snapshot is deliberately NOT cleared here: it still holds unsaved
+    // work, so a second crash before the user saves must recover the same
+    // content. save(), newFile() and _acceptOpened() clear it.
     _markSeen(snap.content);
     _controller.text = snap.content;
     _controller.selection = TextSelection.collapsed(
       offset: _controller.text.length,
     );
     currentPath = snap.path;
-    _displayName = snap.path == null ? null : displayNameForPath(snap.path!);
+    _displayName =
+        _usableName(snap.displayName) ??
+        (snap.path == null ? null : displayNameForPath(snap.path!));
     currentEncoding = snap.encoding;
     lineEnding = snap.lineEnding;
+    // A recovered snapshot is unsaved work with nothing on disk to compare
+    // against, so null keeps it dirty exactly as it was recorded.
+    _savedFingerprint = snap.dirty ? null : _fingerprint(snap.content);
     _setDirty(snap.dirty);
     _pushInitial(UndoEntry(_controller.text, _controller.selection));
     _countsStale = true;
@@ -704,6 +705,7 @@ class EditorController extends ChangeNotifier {
     _controller.selection = TextSelection.collapsed(
       offset: _controller.text.length,
     );
+    _savedFingerprint = _fingerprint(res.content);
     _setDirty(false);
     _pushInitial(UndoEntry(_controller.text, _controller.selection));
     _countsStale = true;
@@ -741,6 +743,7 @@ class EditorController extends ChangeNotifier {
       timestamp: DateTime.now(),
       encoding: currentEncoding,
       lineEnding: lineEnding,
+      displayName: _displayName,
     );
     unawaited(recoveryService.saveSnapshot(fileService, snap));
   }

@@ -9,4 +9,15 @@ void main() {
     expect(editorUsesDrawer(400), isTrue);
     expect(editorUsesDrawer(800), isFalse);
   });
+
+  test('narrow phones fold secondary actions into the menu', () {
+    // Seven 48dp action buttons need ~336dp, which overflows a 360dp phone
+    // once the title and any display scaling are accounted for.
+    expect(editorUsesCompactToolbar(360), isTrue);
+    expect(editorUsesCompactToolbar(411), isTrue);
+    expect(editorUsesCompactToolbar(479), isTrue);
+    expect(editorUsesCompactToolbar(480), isFalse);
+    expect(editorUsesCompactToolbar(1280), isFalse);
+    expect(editorCompactToolbarBreakpoint, lessThan(editorSidePanelBreakpoint));
+  });
 }

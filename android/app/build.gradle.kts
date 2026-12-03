@@ -20,9 +20,7 @@ val hasReleaseKeystore = keystorePropertiesFile.exists().also { exists ->
 
 android {
     namespace = "org.zp1ke.teditox"
-    // receive_sharing_intent requires compiling against API 37+, which is newer
-    // than Flutter's default (36). maxOf keeps us correct when Flutter catches up.
-    compileSdk = maxOf(flutter.compileSdkVersion, 37)
+    compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

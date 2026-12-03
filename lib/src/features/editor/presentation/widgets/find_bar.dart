@@ -28,6 +28,13 @@ class FindBarState extends State<FindBar> {
   var _showReplace = false;
   var _selected = -1;
 
+  /// Cached scan of the buffer, invalidated only when the text or the query
+  /// options actually change. Recomputing on every notification used to mean a
+  /// full-document regex pass per cursor move.
+  FindResult _result = FindResult.none;
+  int _scannedFingerprint = -1;
+  FindQuery? _scannedQuery;
+
   @override
   void initState() {
     super.initState();
@@ -57,8 +64,20 @@ class FindBarState extends State<FindBar> {
     wholeWord: _wholeWord,
   );
 
-  List<TextMatch> get _matches =>
-      findMatches(widget.controller.controller.text, _query);
+  /// Matches for the current buffer and query, rescanning only when needed.
+  FindResult get _scan {
+    final text = widget.controller.controller.text;
+    final query = _query;
+    final fingerprint = Object.hash(text.length, text.hashCode);
+    if (fingerprint == _scannedFingerprint && query == _scannedQuery) {
+      return _result;
+    }
+    _scannedFingerprint = fingerprint;
+    _scannedQuery = query;
+    return _result = findMatchesCapped(text, query);
+  }
+
+  List<TextMatch> get _matches => _scan.matches;
 
   void _onQueryChanged() {
     setState(() => _selected = -1);
@@ -66,12 +85,17 @@ class FindBarState extends State<FindBar> {
   }
 
   void _onBufferChanged() {
+    // The text controller also notifies on selection-only changes, which must
+    // not trigger a rescan or a rebuild.
+    final text = widget.controller.controller.text;
+    final fingerprint = Object.hash(text.length, text.hashCode);
+    if (fingerprint == _scannedFingerprint) return;
     _publish();
     if (mounted) setState(() {});
   }
 
   void _publish() {
-    final matches = _matches;
+    final matches = _scan.matches;
     final selected = _selected >= 0 && _selected < matches.length
         ? _selected
         : -1;
@@ -139,13 +163,17 @@ class FindBarState extends State<FindBar> {
   @override
   Widget build(BuildContext context) {
     final loc = AppLocalizations.of(context);
-    final matches = _matches;
+    final result = _scan;
+    final matches = result.matches;
     final count = matches.isEmpty
         ? loc.find_no_matches
         : loc.find_match_count(
             _selected < 0 ? 0 : _selected + 1,
             matches.length,
           );
+    // The scan is capped, so say when there are more matches than shown
+    // rather than implying an exact total.
+    final suffix = result.truncated ? '$count+' : count;
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainerHigh,
       child: Padding(
@@ -159,7 +187,7 @@ class FindBarState extends State<FindBar> {
               decoration: InputDecoration(
                 isDense: true,
                 hintText: loc.find_hint,
-                suffixText: count,
+                suffixText: suffix,
               ),
               onSubmitted: (_) => _next(),
             );

@@ -19,6 +19,7 @@ class RecoverySnapshot {
     required this.timestamp,
     required this.encoding,
     required this.lineEnding,
+    this.displayName,
   });
 
   /// Creates a recovery snapshot from JSON data.
@@ -33,6 +34,7 @@ class RecoverySnapshot {
           (e) => e.name == json['l'],
           orElse: () => .lf,
         ),
+        displayName: json['n'] as String?,
       );
 
   /// The text content of the file.
@@ -53,6 +55,12 @@ class RecoverySnapshot {
   /// The line ending style used in the file.
   final LineEndingStyle lineEnding;
 
+  /// The file name the user saw, so a restored content URI is not retitled.
+  ///
+  /// `displayNameForPath` returns null for `content://` by design, so without
+  /// this a recovered SAF document came back titled "New file".
+  final String? displayName;
+
   /// Converts this snapshot to a JSON representation.
   Map<String, dynamic> toJson() => {
     'c': content,
@@ -61,6 +69,7 @@ class RecoverySnapshot {
     't': timestamp.toIso8601String(),
     'e': encoding,
     'l': lineEnding.name,
+    if (displayName != null) 'n': displayName,
   };
 }
 
@@ -78,8 +87,12 @@ class RecoveryService {
   static const _fileName = 'teditox_recovery.json';
 
   /// Gets the recovery file path.
+  ///
+  /// Uses the app support directory, not the cache: Android may purge the cache
+  /// under storage pressure and "Clear cache" empties it outright, either of
+  /// which would silently discard the only copy of unsaved work.
   Future<File> _file(FileService fileService) async {
-    final dir = await fileService.getCacheDir();
+    final dir = await fileService.getDataDir();
     return File('${dir.path}/$_fileName');
   }
 

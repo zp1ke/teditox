@@ -93,6 +93,46 @@ List<double> _prefixSums(List<double> heights) {
   return prefix;
 }
 
+/// Horizontal padding included in the gutter width.
+const gutterHorizontalPadding = 16.0;
+
+/// Style used to paint gutter numbers, derived from the editor's text style.
+TextStyle lineNumberStyle(TextStyle editorStyle, Color color) => editorStyle
+    .copyWith(fontSize: (editorStyle.fontSize ?? 14) * 0.85, color: color);
+
+/// Measured gutter width for [lineCount] digits in [style].
+///
+/// Shared by the gutter and by the caller that derives the text field's wrap
+/// width. The two used to disagree — one measured with a TextPainter, the other
+/// guessed `8.0 * digits` — so wrapped line heights were computed for a width
+/// the field did not actually use and the numbers drifted out of alignment.
+double measureGutterWidth({
+  required int lineCount,
+  required TextStyle style,
+  required TextScaler textScaler,
+}) {
+  final painter = TextPainter(
+    text: TextSpan(text: '0' * lineCount.toString().length, style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: textScaler,
+  )..layout();
+  final width = painter.width + gutterHorizontalPadding;
+  painter.dispose();
+  return width;
+}
+
+/// Measured height of one unwrapped line in [style].
+double measureLineHeight(TextStyle style, TextScaler textScaler) {
+  final painter = TextPainter(
+    text: TextSpan(text: 'A', style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: textScaler,
+  )..layout();
+  final height = painter.height;
+  painter.dispose();
+  return height;
+}
+
 /// Per-logical-line heights for wrapped text.
 ///
 /// [maxWidth] is the width the editor field wraps at. Empty lines keep

@@ -27,11 +27,16 @@ Android SAF + share-intent file handling, en/es localization.
   a bare `flutter build` picks up the global JDK and fails.
 - Android toolchain: Gradle **9.5.0**, AGP **9.3.1**, Kotlin **2.4.20**
   (archived plan: `docs/archive/ROADMAP-upgrade-0.2.0.md`).
-  `compileSdk = maxOf(flutter.compileSdkVersion, 37)` because `receive_sharing_intent`
-  requires API 37; `targetSdk` follows Flutter (36). `gradle.properties` sets
+  `compileSdk` follows Flutter (36). It was briefly pinned to 37 for
+  `receive_sharing_intent`; that dependency is gone — incoming `ACTION_VIEW` /
+  `ACTION_SEND` intents are captured natively in `MainActivity` and delivered over the
+  `content_uri` method channel, so nothing needs API 37 any more.
+  `gradle.properties` sets
   `android.newDsl=false` + `android.builtInKotlin=false` (from the template) — with
   built-in Kotlin off, Flutter's Gradle plugin auto-applies `kotlin-android`, so
   `app/build.gradle.kts` must NOT apply the Kotlin plugin manually.
+  `org.gradle.jvmargs` is capped at `-Xmx2G`: the earlier 8G request exceeded the ~7GB
+  on GitHub's `ubuntu-latest` runners and made the `android-build` job flaky.
 - **There is no `flutter migrate` command** (the `.metadata` comment refers to an
   unshipped feature). `flutter create .` only *repairs missing* files — it never
   updates existing platform files, and it can add template junk (delete any recreated
@@ -73,8 +78,8 @@ lib/main.dart                      entry: splash preserve, DI, font licenses
 lib/src/app/                       app.dart (root widget), router.dart (AppRoute enum + GoRouter)
 lib/src/core/di/                   service_locator.dart — GetIt singleton `sl`, configureDependencies()
 lib/src/core/services/             file_service, content_uri_service (SAF channel), encoding_service,
-                                   intent_service (receive_sharing_intent), preferences_service,
-                                   recent_files_service, recovery_service
+                                   intent_service (native intent channel), preferences_service,
+                                   recent_files_service, recovery_service, share_service
 lib/src/core/localization/arb/     app_en.arb, app_es.arb (add keys here, then codegen)
 lib/src/core/theme/                app_theme.dart (flex_color_scheme + dynamic_color)
 lib/src/core/utils/                line_endings, byte_size_formatter, context ext, icons
@@ -141,19 +146,24 @@ Patterns to follow:
   fix for opening a file from a file manager when the app was closed. 0.2.1+9 has the
   0.2.0 toolchain plus Phases A–D: find/replace, session restore, share, encodings, and
   the recent-file title fix. Flutter 3.50.1 / Dart 3.14, material_ui, Gradle 9.5.0 /
-  AGP 9.3.1 / Kotlin 2.4.20 / Java 17 bytecode (JDK 21 build pin), compileSdk 37.
+  AGP 9.3.1 / Kotlin 2.4.20 / Java 17 bytecode (JDK 21 build pin).
   Details: `docs/archive/ROADMAP-upgrade-0.2.0.md`.
-- Working tree is **0.2.3+11**. Do not upload `0.2.2+10` again; Play rejects a reused
-  versionCode.
+- Working tree is **0.2.3+11** and holds the fixes from
+  `docs/code-review-project-wide.md` (silent save loss, undo corruption, intent-path
+  dialog crash, find performance, gutter metrics, narrow app bar). Do not upload
+  `0.2.2+10` again; Play rejects a reused versionCode.
 - ✅ CI enforces format + a coverage floor (gate 18%) and builds a debug APK on every
   PR; emulator integration tests run weekly/on demand; release publishes to the Play
-  internal track when a service-account key exists; dependabot configured.
-- ✅ `IntentService` no-ops off Android (it used to throw `MissingPluginException` on
-  Linux); opening a recent file now sets the editor title correctly.
+  internal track when a service-account key exists and now **fails** instead of renaming
+  the tag when the version was never bumped; dependabot configured.
+- ✅ `IntentService` no-ops off Android; incoming files arrive over the native
+  `content_uri` channel (`takeIncomingFile` on cold start, `onIncomingFile` when warm).
 - 🎯 Next work is Phase E in `ROADMAP.md`: promote 0.2.2+10 when crash-free is stable,
   announce that build, F-Droid, listing refresh. Optional markdown preview (C4) stays
   off until feedback asks.
-- Coverage ~28% across services/utils; no widget tests yet. `charset_converter` real
-  conversion can only be verified on a device.
+- Coverage ~25% line coverage; widget tests now cover the navigator-context contract
+  (`test/app_navigator_context_test.dart`) but not whole screens — pumping `TeditoxApp`
+  trips a GoogleFonts system-font teardown artifact in the test harness.
+  `charset_converter` real conversion can only be verified on a device.
 - English and Spanish stay the only languages until that is explicitly revisited.
   Product/marketing notes: `docs/GROWTH.md`.

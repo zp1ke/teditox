@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:logger/logger.dart';
 
+import 'package:teditox/src/core/services/platform_channel.dart';
+
 /// A failed read of a content URI.
 class ContentUriReadException implements Exception {
   /// Creates a read failure.
@@ -35,7 +37,7 @@ class ContentUriService {
   /// The logger used for logging events and errors.
   final Logger logger;
 
-  static const _channel = MethodChannel('org.zp1ke.teditox/content_uri');
+  static const MethodChannel _channel = platformChannel;
 
   /// Opens a file picker to select a file for reading.
   ///
@@ -53,7 +55,9 @@ class ContentUriService {
       if (uri == null) return null;
 
       logger.d('Picked file: $uri (displayName: $displayName)');
-      return {'uri': uri, 'displayName': displayName ?? 'unknown'};
+      // Null, not 'unknown': an invented name is stored in the recent list and
+      // then wins over the resolver on every later reopen.
+      return {'uri': uri, 'displayName': displayName ?? ''};
     } on PlatformException catch (e) {
       logger.e('Failed to pick file: ${e.message}');
       return null;

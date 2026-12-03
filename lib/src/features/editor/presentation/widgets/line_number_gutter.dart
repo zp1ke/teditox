@@ -10,6 +10,8 @@ class LineNumberGutter extends StatefulWidget {
     required this.textController,
     required this.scrollController,
     required this.textStyle,
+    required this.numberStyle,
+    required this.width,
     required this.wrap,
     required this.contentPadding,
     required this.textMaxWidth,
@@ -24,6 +26,13 @@ class LineNumberGutter extends StatefulWidget {
 
   /// Style used by the text field, so line height matches.
   final TextStyle textStyle;
+
+  /// Style used to paint the numbers. Measured by the caller so the gutter
+  /// width and the text field's wrap width always agree.
+  final TextStyle numberStyle;
+
+  /// Width reserved for the gutter, measured by the caller.
+  final double width;
 
   /// Whether the editor wraps long lines.
   final bool wrap;
@@ -42,21 +51,18 @@ class _LineNumberGutterState extends State<LineNumberGutter> {
   String _cachedText = '';
   double _cachedWidth = -1;
   List<double>? _heights;
+  double _cachedLineHeight = -1;
+  TextStyle? _lineHeightStyle;
+  TextScaler? _lineHeightScaler;
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.onSurfaceVariant;
     final scaler = MediaQuery.textScalerOf(context);
-    final numberStyle = widget.textStyle.copyWith(
-      fontSize: (widget.textStyle.fontSize ?? 14) * 0.85,
-      color: color,
-    );
-    final lineHeight = _measureLineHeight(scaler);
-    final lineCount = LineNumberLayout.countLines(widget.textController.text);
-    final width = _gutterWidth(lineCount, numberStyle, scaler);
+    final numberStyle = widget.numberStyle;
+    final lineHeight = _lineHeight(scaler);
 
     return SizedBox(
-      width: width,
+      width: widget.width,
       child: ListenableBuilder(
         listenable: Listenable.merge([
           widget.textController,
@@ -79,7 +85,6 @@ class _LineNumberGutterState extends State<LineNumberGutter> {
               scrollOffset: offset,
               paddingTop: widget.contentPadding.top,
               style: numberStyle,
-              color: color,
               textScaler: scaler,
               textIdentity: Object.hash(text.length, text.hashCode),
             ),
@@ -90,26 +95,18 @@ class _LineNumberGutterState extends State<LineNumberGutter> {
     );
   }
 
-  double _measureLineHeight(TextScaler scaler) {
-    final sample = TextPainter(
-      text: TextSpan(text: 'A', style: widget.textStyle),
-      textDirection: TextDirection.ltr,
-      textScaler: scaler,
-    )..layout();
-    final height = sample.height;
-    sample.dispose();
-    return height;
-  }
-
-  double _gutterWidth(int lineCount, TextStyle style, TextScaler scaler) {
-    final probe = TextPainter(
-      text: TextSpan(text: '0' * lineCount.toString().length, style: style),
-      textDirection: TextDirection.ltr,
-      textScaler: scaler,
-    )..layout();
-    final width = probe.width + 16;
-    probe.dispose();
-    return width;
+  /// Line height is recomputed only when the style or scaler actually changes;
+  /// it used to allocate and lay out a TextPainter on every build.
+  double _lineHeight(TextScaler scaler) {
+    if (_lineHeightStyle == widget.textStyle &&
+        _lineHeightScaler == scaler &&
+        _cachedLineHeight > 0) {
+      return _cachedLineHeight;
+    }
+    _cachedLineHeight = measureLineHeight(widget.textStyle, scaler);
+    _lineHeightStyle = widget.textStyle;
+    _lineHeightScaler = scaler;
+    return _cachedLineHeight;
   }
 
   List<double> _wrapped(String text, double lineHeight, TextScaler scaler) {
@@ -137,7 +134,6 @@ class _GutterPainter extends CustomPainter {
     required this.scrollOffset,
     required this.paddingTop,
     required this.style,
-    required this.color,
     required this.textScaler,
     required this.textIdentity,
   });
@@ -146,7 +142,6 @@ class _GutterPainter extends CustomPainter {
   final double scrollOffset;
   final double paddingTop;
   final TextStyle style;
-  final Color color;
   final TextScaler textScaler;
   final int textIdentity;
 
@@ -162,10 +157,7 @@ class _GutterPainter extends CustomPainter {
     );
     for (var line = window.start; line < window.end; line++) {
       painter
-        ..text = TextSpan(
-          text: '${line + 1}',
-          style: style.copyWith(color: color),
-        )
+        ..text = TextSpan(text: '${line + 1}', style: style)
         ..layout();
       final y = paddingTop + layout.topOf(line) - scrollOffset;
       painter.paint(canvas, Offset(size.width - painter.width - 8, y));
@@ -178,7 +170,11 @@ class _GutterPainter extends CustomPainter {
     return oldDelegate.scrollOffset != scrollOffset ||
         oldDelegate.textIdentity != textIdentity ||
         oldDelegate.layout.lineCount != layout.lineCount ||
+        // Line height changes when the font size or text scaler does, without
+        // the text or the line count changing at all.
+        oldDelegate.layout.lineHeight != layout.lineHeight ||
         oldDelegate.paddingTop != paddingTop ||
-        oldDelegate.color != color;
+        oldDelegate.style != style ||
+        oldDelegate.textScaler != textScaler;
   }
 }

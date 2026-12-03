@@ -12,6 +12,10 @@ const _newAction = 'new';
 const _saveAsAction = 'save_as';
 const _reopenEncodingAction = 'reopen_encoding';
 const _convertFormatAction = 'convert_format';
+const _findAction = 'find';
+const _shareAction = 'share';
+const _undoAction = 'undo';
+const _redoAction = 'redo';
 
 Future<void> _reopenWithEncoding(
   BuildContext context,
@@ -103,9 +107,27 @@ Future<void> _convertFormat(
 }
 
 /// Actions menu widget that provides a popup menu with various editor actions.
+///
+/// When [compactActions] is set the actions that do not fit in a narrow app bar
+/// (find, share, undo, redo) are offered here as well, via [onFind] and
+/// [onShare].
 class ActionsMenu extends StatelessWidget {
-  /// Creates an actions menu widget.
-  const ActionsMenu({super.key});
+  /// Creates an actions menu.
+  const ActionsMenu({
+    this.onFind,
+    this.onShare,
+    this.compactActions = false,
+    super.key,
+  });
+
+  /// Opens the find bar. Only used when [compactActions] is true.
+  final VoidCallback? onFind;
+
+  /// Shares the buffer. Only used when [compactActions] is true.
+  final VoidCallback? onShare;
+
+  /// Whether to include the overflowed toolbar actions.
+  final bool compactActions;
 
   @override
   Widget build(BuildContext context) {
@@ -124,6 +146,14 @@ class ActionsMenu extends StatelessWidget {
           unawaited(_reopenWithEncoding(context, ctl));
         } else if (value case _convertFormatAction) {
           unawaited(_convertFormat(context, ctl));
+        } else if (value case _findAction) {
+          onFind?.call();
+        } else if (value case _shareAction) {
+          onShare?.call();
+        } else if (value case _undoAction) {
+          ctl.undo();
+        } else if (value case _redoAction) {
+          ctl.redo();
         } else {
           for (final route in AppRoute.values) {
             if (value == route.name) {
@@ -134,6 +164,39 @@ class ActionsMenu extends StatelessWidget {
         }
       },
       itemBuilder: (context) => [
+        if (compactActions) ...[
+          PopupMenuItem(
+            value: _findAction,
+            child: Row(
+              spacing: 12,
+              children: [const Icon(Icons.search), Text(loc.find)],
+            ),
+          ),
+          PopupMenuItem(
+            value: _undoAction,
+            enabled: ctl.canUndo,
+            child: Row(
+              spacing: 12,
+              children: [const Icon(Icons.undo), Text(loc.undo)],
+            ),
+          ),
+          PopupMenuItem(
+            value: _redoAction,
+            enabled: ctl.canRedo,
+            child: Row(
+              spacing: 12,
+              children: [const Icon(Icons.redo), Text(loc.redo)],
+            ),
+          ),
+          PopupMenuItem(
+            value: _shareAction,
+            child: Row(
+              spacing: 12,
+              children: [const Icon(Icons.share), Text(loc.share)],
+            ),
+          ),
+          const PopupMenuDivider(),
+        ],
         PopupMenuItem(
           value: _newAction,
           child: Row(

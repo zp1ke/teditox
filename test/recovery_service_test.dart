@@ -20,6 +20,9 @@ class _CacheFileService extends FileService {
 
   @override
   Future<Directory> getCacheDir() async => cache;
+
+  @override
+  Future<Directory> getDataDir() async => cache;
 }
 
 void main() {
@@ -33,7 +36,7 @@ void main() {
       final service = RecoveryService(logger: Logger(level: Level.off));
       final files = _CacheFileService(dir);
 
-      Future<RecoverySnapshot> snap(String content) => Future.value(
+      Future<RecoverySnapshot> snap(String content) => Future.syncValue(
         RecoverySnapshot(
           content: content,
           path: '/tmp/notes.txt',

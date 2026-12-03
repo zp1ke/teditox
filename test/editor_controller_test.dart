@@ -27,6 +27,10 @@ class _FakeFileService extends FileService {
   @override
   Future<Directory> getCacheDir() =>
       Directory.systemTemp.createTemp('teditox_fake_cache');
+
+  @override
+  Future<Directory> getDataDir() =>
+      Directory.systemTemp.createTemp('teditox_fake_data');
 }
 
 class _FakeRecent extends RecentFilesService {
@@ -387,6 +391,139 @@ void main() {
       expect(controller.controller.text, 'from the file manager');
     },
   );
+
+  test(
+    'undo flushes a pending coalesced edit instead of corrupting text',
+    () async {
+      final controller = EditorController(
+        fileService: _FakeFileService(),
+        recentFiles: _FakeRecent(),
+        recoveryService: _FakeRecovery(),
+        settings: _FakeSettings(),
+        logger: Logger(),
+      );
+      addTearDown(controller.dispose);
+
+      controller.controller.text = 'abcd';
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+
+      // Type again and undo inside the 500 ms coalescing window. Without a
+      // flush this inverted the older delta against newer text, producing
+      // "abce".
+      controller.controller.text = 'abcde';
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      controller.undo();
+
+      expect(controller.controller.text, 'abcd');
+      controller.redo();
+      expect(controller.controller.text, 'abcde');
+    },
+  );
+
+  test('save keeps the undo history instead of resetting it', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = PreferencesService();
+    await prefs.init();
+    final dir = await Directory.systemTemp.createTemp('teditox_save_undo');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/notes.txt');
+    await file.writeAsString('one');
+
+    final controller = EditorController(
+      fileService: _FakeFileService(),
+      recentFiles: RecentFilesService(prefs: prefs),
+      recoveryService: _FakeRecovery(),
+      settings: _FakeSettings(),
+      logger: Logger(),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.openFileByPath(
+      _StubBuildContext(),
+      file.path,
+      skipConfirmation: true,
+    );
+    controller.controller.text = 'two';
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+
+    expect(controller.dirty, isTrue);
+    expect(controller.canUndo, isTrue);
+
+    final saved = await controller.save(_StubBuildContext());
+    expect(saved, isTrue);
+    expect(controller.dirty, isFalse);
+
+    // The point of the fix: saving must not wipe the ability to undo.
+    expect(controller.canUndo, isTrue);
+    controller.undo();
+    expect(controller.controller.text, 'one');
+    // 'two' is what is on disk now, so stepping back to 'one' is a real edit.
+    expect(controller.dirty, isTrue);
+    controller.redo();
+    expect(controller.controller.text, 'two');
+    expect(controller.dirty, isFalse);
+  });
+
+  test('undo back to the on-disk content clears the dirty marker', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = PreferencesService();
+    await prefs.init();
+    final dir = await Directory.systemTemp.createTemp('teditox_dirty_undo');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/notes.txt');
+    await file.writeAsString('one');
+
+    final controller = EditorController(
+      fileService: _FakeFileService(),
+      recentFiles: RecentFilesService(prefs: prefs),
+      recoveryService: _FakeRecovery(),
+      settings: _FakeSettings(),
+      logger: Logger(),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.openFileByPath(
+      _StubBuildContext(),
+      file.path,
+      skipConfirmation: true,
+    );
+    expect(controller.dirty, isFalse);
+
+    controller.controller.text = 'two';
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(controller.dirty, isTrue);
+
+    controller.undo();
+    expect(controller.controller.text, 'one');
+    expect(controller.dirty, isFalse);
+  });
+
+  test('recovery restores the file name for a content URI', () async {
+    final controller = EditorController(
+      fileService: _FakeFileService(),
+      recentFiles: _FakeRecent(),
+      recoveryService: _FakeRecovery(
+        RecoverySnapshot(
+          content: 'recovered',
+          path: 'content://documents/14',
+          dirty: true,
+          timestamp: DateTime(2025),
+          encoding: 'utf-8',
+          lineEnding: LineEndingStyle.lf,
+          displayName: 'notes.txt',
+        ),
+      ),
+      settings: _FakeSettings(),
+      logger: Logger(),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.attemptRecovery();
+
+    expect(controller.controller.text, 'recovered');
+    expect(controller.currentFileName, 'notes.txt');
+    expect(controller.dirty, isTrue);
+  });
 
   test('Line ending default', () {
     final controller = EditorController(

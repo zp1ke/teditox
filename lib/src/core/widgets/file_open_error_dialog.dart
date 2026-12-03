@@ -19,6 +19,7 @@ Future<void> showFileOpenError(BuildContext context, FileOpenException error) {
     ),
     FileOpenFailure.notFound => loc.file_not_found(name),
     FileOpenFailure.unreadable => loc.file_unreadable(name),
+    FileOpenFailure.binary => loc.file_looks_binary(name),
   };
   return showDialog<void>(
     context: context,

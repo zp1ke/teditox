@@ -66,13 +66,24 @@ class RecentFilesService {
   static const _maxDefault = 10;
 
   /// Retrieves all recent file entries.
+  ///
+  /// A single corrupt or schema-drifted entry is dropped rather than throwing:
+  /// `getAll` is on the path for the Recent screen, every save, and startup
+  /// restore, so one bad preference would otherwise disable saving.
   List<RecentFileEntry> getAll() {
-    final list = prefs.recentFiles;
-    return list
-        .map((e) => jsonDecode(e) as Map<String, dynamic>)
-        .map(RecentFileEntry.fromJson)
-        .toList()
-      ..sort((a, b) => b.lastOpened.compareTo(a.lastOpened));
+    final entries = <RecentFileEntry>[];
+    for (final raw in prefs.recentFiles) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          entries.add(RecentFileEntry.fromJson(decoded));
+        }
+      } on Exception {
+        // Skip the unreadable entry and keep the rest of the list usable.
+        continue;
+      }
+    }
+    return entries..sort((a, b) => b.lastOpened.compareTo(a.lastOpened));
   }
 
   /// Adds a new recent file entry or updates an existing one.

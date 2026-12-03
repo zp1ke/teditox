@@ -7,7 +7,6 @@ import 'package:teditox/src/core/di/service_locator.dart';
 import 'package:teditox/src/core/localization/app_localizations.dart';
 import 'package:teditox/src/core/services/intent_service.dart';
 import 'package:teditox/src/core/services/share_service.dart';
-import 'package:teditox/src/core/widgets/unsaved_changes_dialog.dart';
 import 'package:teditox/src/features/editor/presentation/editor_controller.dart';
 import 'package:teditox/src/features/editor/presentation/editor_layout.dart';
 import 'package:teditox/src/features/editor/presentation/widgets/actions_menu.dart';
@@ -104,31 +103,20 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Future<void> _share() async {
     final loc = AppLocalizations.of(context);
-    final shared = await sl<ShareService>().shareText(
+    final outcome = await sl<ShareService>().shareText(
       text: controller.controller.text,
       fileName: controller.currentFileName ?? loc.new_file_name,
     );
-    if (!mounted || shared) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(loc.share_copied)));
-  }
-
-  Future<bool> _handleBack() async {
-    if (!controller.dirty) return true;
-
-    final action = await UnsavedChangesDialog.show(context);
-    if (!mounted) return false;
-
-    switch (action) {
-      case .save:
-        return await controller.save(context);
-      case .discard:
-        return true;
-      case .cancel:
-      case null:
-        return false;
-    }
+    if (!mounted || outcome == ShareOutcome.shared) return;
+    // Distinct messages: claiming "copied" when the clipboard was never set
+    // would leave the user believing the text is safe somewhere.
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          outcome == ShareOutcome.copied ? loc.share_copied : loc.share_failed,
+        ),
+      ),
+    );
   }
 
   @override
@@ -138,11 +126,13 @@ class _EditorScreenState extends State<EditorScreen> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
-        if (!didPop) {
-          final shouldPop = await _handleBack();
-          if (shouldPop && context.mounted) {
-            await SystemNavigator.pop(animated: true);
-          }
+        if (didPop) return;
+        // A failed save returns false, which would leave the back gesture
+        // doing nothing at all; save() now explains itself, so surface the
+        // reason and keep the user in the editor.
+        final shouldPop = await controller.confirmDiscard(context);
+        if (shouldPop && context.mounted) {
+          await SystemNavigator.pop(animated: true);
         }
       },
       child: ChangeNotifierProvider.value(
@@ -155,6 +145,7 @@ class _EditorScreenState extends State<EditorScreen> {
               enabled: settings.showSidePanel,
             );
             final useDrawer = editorUsesDrawer(width);
+            final compact = editorUsesCompactToolbar(width);
             return Scaffold(
               drawer: useDrawer
                   ? const Drawer(child: SafeArea(child: SidePanel()))
@@ -178,34 +169,42 @@ class _EditorScreenState extends State<EditorScreen> {
                   IconButton(
                     tooltip: loc.open,
                     icon: const Icon(Icons.folder_open),
-                    onPressed: () => ctl.openFile(context),
+                    onPressed: () => unawaited(ctl.openFile(context)),
                   ),
                   IconButton(
                     tooltip: loc.save,
                     icon: const Icon(Icons.save),
-                    onPressed: () => ctl.save(context),
+                    onPressed: () => unawaited(ctl.save(context)),
                   ),
-                  IconButton(
-                    tooltip: loc.find,
-                    icon: const Icon(Icons.search),
-                    onPressed: _openFind,
+                  // Below the compact breakpoint these four move into the
+                  // actions menu; seven 48dp buttons overflow a narrow phone.
+                  if (!compact) ...[
+                    IconButton(
+                      tooltip: loc.find,
+                      icon: const Icon(Icons.search),
+                      onPressed: _openFind,
+                    ),
+                    IconButton(
+                      tooltip: loc.share,
+                      icon: const Icon(Icons.share),
+                      onPressed: () => unawaited(_share()),
+                    ),
+                    IconButton(
+                      tooltip: loc.undo,
+                      onPressed: ctl.canUndo ? ctl.undo : null,
+                      icon: const Icon(Icons.undo),
+                    ),
+                    IconButton(
+                      tooltip: loc.redo,
+                      onPressed: ctl.canRedo ? ctl.redo : null,
+                      icon: const Icon(Icons.redo),
+                    ),
+                  ],
+                  ActionsMenu(
+                    compactActions: compact,
+                    onFind: _openFind,
+                    onShare: () => unawaited(_share()),
                   ),
-                  IconButton(
-                    tooltip: loc.share,
-                    icon: const Icon(Icons.share),
-                    onPressed: _share,
-                  ),
-                  IconButton(
-                    tooltip: loc.undo,
-                    onPressed: ctl.canUndo ? ctl.undo : null,
-                    icon: const Icon(Icons.undo),
-                  ),
-                  IconButton(
-                    tooltip: loc.redo,
-                    onPressed: ctl.canRedo ? ctl.redo : null,
-                    icon: const Icon(Icons.redo),
-                  ),
-                  const ActionsMenu(),
                 ],
               ),
               body: Row(

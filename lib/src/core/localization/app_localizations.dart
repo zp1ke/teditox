@@ -637,6 +637,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Shared document'**
   String get shared_document;
+
+  /// No description provided for @save_error.
+  ///
+  /// In en, this message translates to:
+  /// **'Error saving file'**
+  String get save_error;
+
+  /// No description provided for @save_error_message.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} was not saved. The file may be read-only, or access to it may have expired. Your changes are still in the editor.'**
+  String save_error_message(String name);
+
+  /// No description provided for @save_error_unknown.
+  ///
+  /// In en, this message translates to:
+  /// **'This file'**
+  String get save_error_unknown;
+
+  /// No description provided for @share_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing failed. The text was not sent or copied.'**
+  String get share_failed;
+
+  /// No description provided for @encoding_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'{encoding} could not be used for this file. The file was left unchanged.'**
+  String encoding_failed(String encoding);
+
+  /// No description provided for @file_looks_binary.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} does not look like a text file, so it was not opened. Editing it here could corrupt it.'**
+  String file_looks_binary(String name);
 }
 
 class _AppLocalizationsDelegate
