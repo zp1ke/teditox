@@ -17,7 +17,6 @@ updates:
       ui-platform:
         patterns:
           - material_ui
-          - cupertino_ui
           - flex_color_scheme
           - dynamic_color
           - google_fonts
